@@ -13,6 +13,15 @@ const STYLE = 'https://tiles.openfreemap.org/styles/dark';
 const recorderTypes = ['video/mp4;codecs=avc1.42001E', 'video/webm;codecs=vp9',
   'video/webm;codecs=vp8', 'video/mp4', 'video/webm'];
 const supportedTypes = recorderTypes.filter(type => window.MediaRecorder?.isTypeSupported?.(type));
+const FINISH_HOLD_MS = 3000;
+const COASTAL_PLACES = [
+  ['鵠沼海岸', 139.462, 35.318], ['辻堂海岸', 139.447, 35.317],
+  ['茅ヶ崎', 139.405, 35.316], ['平塚', 139.35, 35.315],
+  ['大磯港', 139.318, 35.31], ['大磯', 139.312, 35.31],
+  ['二宮', 139.258, 35.296], ['国府津', 139.213, 35.281],
+  ['小田原', 139.165, 35.254], ['早川', 139.1465, 35.241]
+].map(([name, lon, lat]) => ({ name, coord: [lon, lat] }));
+let routePlaces = [], startPlace = '', endPlace = '';
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 const ease = v => v * v * (3 - 2 * v);
 const line = coordinates => ({ type: 'MultiLineString', coordinates });
@@ -38,6 +47,7 @@ function controls() {
   for (const id of ['street', 'photo', 'file', 'demo']) byId(id).disabled = !idle;
   follow.disabled = !idle;
   buildings.disabled = !idle || !buildingAvailable;
+  byId('labels').disabled = !idle;
   exportButton.disabled = idle && (!route || !ready || !hasTiles || !recordingSupported || renderFailure);
   exportButton.textContent = idle ? '動画を書き出す' : '書き出しを中止';
   byId('play').textContent = playing && idle ? 'Ⅱ' : '▶';
@@ -86,9 +96,10 @@ function addLayers() {
     bounds: [122.5, 20.3, 154.1, 46.1],
     tiles: ['https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg'],
     attribution: '<a href="' + PHOTO_LINK + '">国土地理院</a>' });
+  const firstLabel = style.layers.find(layer => layer.type === 'symbol')?.id;
   map.addLayer({ id: 'aerial', type: 'raster', source: 'aerial',
     layout: { visibility: photo ? 'visible' : 'none' },
-    paint: { 'raster-fade-duration': 0, 'raster-brightness-max': .83 } });
+    paint: { 'raster-fade-duration': 0, 'raster-brightness-max': .83 } }, firstLabel);
   if (vectorSource && style.layers.some(layer => layer['source-layer'] === 'building')) {
     buildingAvailable = true;
     const height = ['coalesce', ['to-number', ['get', 'render_height'], 8], 8];
@@ -133,6 +144,9 @@ function fitRoute() {
 
 function setRoute(next, name, sample) {
   route = next;
+  routePlaces = [...route.places, ...COASTAL_PLACES];
+  startPlace = '';
+  endPlace = '';
   routeFile = name;
   demo = sample;
   progress = 0;
@@ -175,9 +189,23 @@ async function loadDemo() {
   }
 }
 
+function nearbyReference(coord) {
+  let nearest = 3300;
+  let result;
+  for (const reference of routePlaces) {
+    const distance = meters(coord, reference.coord);
+    if (distance < nearest) {
+      nearest = distance;
+      result = reference;
+    }
+  }
+  return result;
+}
+
 function locationName(coord) {
-  if (demo) return '東京都千代田区・皇居周辺';
-  const fallback = coord[1].toFixed(4) + ', ' + ((((coord[0] + 180) % 360 + 360) % 360) - 180).toFixed(4);
+  const reference = nearbyReference(coord);
+  if (reference) return reference.name + '周辺';
+  const fallback = demo ? '東京都千代田区・皇居周辺' : coord[1].toFixed(4) + ', ' + ((((coord[0] + 180) % 360 + 360) % 360) - 180).toFixed(4);
   if (!ready || !vectorSource) return fallback;
   const features = map.querySourceFeatures(vectorSource, { sourceLayer: 'place' });
   let nearest = Infinity, result = fallback;
@@ -198,7 +226,7 @@ function locationName(coord) {
 
 function camera(point) {
   if (!overview || !follow.checked) return;
-  const t = ease(clamp(Math.min((progress - .055) / .17, (.985 - progress) / .135), 0, 1));
+  const t = ease(clamp((progress - .055) / .17, 0, 1));
   const ahead = positionAt(route, route.total * progress + clamp(route.total * .018, 30, 140));
   const target = ahead.segment === point.segment ? ahead.coord : point.coord;
   const angle = bearing(point.a, target === point.coord ? point.b : target);
@@ -241,11 +269,12 @@ function marker(coord, color, radius, label) {
 function paint(point = route && positionAt(route, route.total * progress)) {
   ctx.clearRect(0, 0, WIDTH, HEIGHT);
   if (!route) return;
-  const intro = progress < .055, outro = progress > .985;
+  const intro = progress < .055, outro = progress === 1;
   if (ready && point) {
     marker(route.start, '#d8fa78', intro ? 15 : 9, intro ? 'START' : '');
     marker(route.end, '#c4aaff', outro ? 15 : 9, outro ? 'FINISH' : '');
-    if (progress > .015 && progress < .985) marker(point.coord, '#f1ffc8', 13);
+    if (progress > .015 && !outro) marker(point.coord, '#f1ffc8', 13);
+    if (!outro && byId('labels').checked) drawPlacePins(point.coord);
   }
   const fade = ctx.createLinearGradient(0, HEIGHT, 0, 770);
   fade.addColorStop(0, '#10121cee');
@@ -253,20 +282,87 @@ function paint(point = route && positionAt(route, route.total * progress)) {
   fade.addColorStop(1, '#10121c00');
   ctx.fillStyle = fade;
   ctx.fillRect(0, 770, WIDTH, 510);
-  if (intro || outro) {
-    ctx.fillStyle = intro ? '#d8fa78' : '#c4aaff';
-    ctx.beginPath();
-    ctx.roundRect(37, 43, intro ? 121 : 141, 42, 9);
-    ctx.fill();
-    textAt(ctx, intro ? 'START' : 'FINISH', 55, 71, 21, '#161924');
+  if (outro) {
+    drawFinish();
+    drawCredits();
+    return;
   }
-  textAt(ctx, route.title, 40, 980, 28, '#e4ddf5');
-  textAt(ctx, place, 40, 1039, 43, '#fff');
+  if (intro) {
+    ctx.fillStyle = '#d8fa78';
+    ctx.beginPath();
+    ctx.roundRect(37, 43, 121, 42, 9);
+    ctx.fill();
+    textAt(ctx, 'START', 55, 71, 21, '#161924');
+  }
+  const shade = ctx.createLinearGradient(0, 0, 0, 410);
+  shade.addColorStop(0, '#10121cdd');
+  shade.addColorStop(1, '#10121c00');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, WIDTH, 410);
+  textAt(ctx, route.title, 40, 150, 34, '#e4ddf5');
+  if (byId('labels').checked) {
+    textAt(ctx, '現在地', 40, 208, 23, '#a2ffce');
+    ctx.shadowColor = '#000';
+    ctx.shadowBlur = 12;
+    textAt(ctx, place, 40, 266, 46, '#fff');
+    ctx.shadowBlur = 0;
+  }
   textAt(ctx, (route.total * progress / 1000).toFixed(2) + ' km', 37, 1120, 74, '#d8fa78');
   ctx.fillStyle = '#ffffff45';
   ctx.fillRect(40, 1149, 640, 5);
   ctx.fillStyle = '#d8fa78';
   ctx.fillRect(40, 1149, 640 * progress, 5);
+  drawCredits();
+}
+
+function drawPlacePins(coord) {
+  const container = map.getContainer();
+  const area = map.getZoom() > 13 ? 6500 : 16000;
+  const drawn = [];
+  for (const item of routePlaces) {
+    if (meters(coord, item.coord) > area) continue;
+    const pos = map.project(item.coord);
+    const x = pos.x * WIDTH / container.clientWidth;
+    const y = pos.y * HEIGHT / container.clientHeight;
+    if (x < 80 || x > WIDTH - 80 || y < 300 || y > 980 ||
+        drawn.some(([px, py]) => Math.abs(x - px) < 140 && Math.abs(y - py) < 50)) continue;
+    drawn.push([x, y]);
+    ctx.font = '700 22px sans-serif';
+    const width = Math.min(150, ctx.measureText(item.name).width + 24);
+    ctx.fillStyle = '#f2fff1ee';
+    ctx.beginPath();
+    ctx.roundRect(x - width / 2, y - 36, width, 32, 7);
+    ctx.fill();
+    ctx.textAlign = 'center';
+    textAt(ctx, item.name, x, y - 12, 22, '#152a24', width - 16);
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawFinish() {
+  const shade = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+  shade.addColorStop(0, '#0b15264d');
+  shade.addColorStop(.5, '#0b1426ba');
+  shade.addColorStop(1, '#0b1526e6');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#030811';
+  ctx.shadowBlur = 22;
+  const center = WIDTH / 2;
+  textAt(ctx, route.title, center, 467, 36, '#f5f1ff', 620, 800);
+  textAt(ctx, 'FINISH!', center, 615, 123, '#a2ffce', 635, 900);
+  textAt(ctx, (route.total / 1000).toFixed(2) + ' km', center, 731, 78, '#fff', 620, 850);
+  if (byId('labels').checked && (startPlace || endPlace)) {
+    const names = meters(route.start, route.end) < 75 ? [startPlace || endPlace] : [startPlace, endPlace];
+    const endpoints = [...new Set(names.filter(Boolean))];
+    textAt(ctx, endpoints.join(' → '), center, 799, 29, '#f5f1ff', 620, 750);
+  }
+  ctx.restore();
+}
+
+function drawCredits() {
   textAt(ctx, BASE_ATTRIBUTION, 40, 1194, 17, '#f5f1ff', 640, 500);
   if (photo) {
     textAt(ctx, PHOTO_ATTRIBUTION + ' · Landsat-8（NASA/USGS） · GRUS画像（© Axelspace）',
@@ -281,9 +377,14 @@ function showFrame({ updateCamera = true } = {}) {
     map.getSource('trail').setData(line(trailAt(route, point)));
     if (updateCamera) camera(point);
   }
-  if (Math.abs(route.total * progress - lastPlace) > 90 || !place) {
+  if (!startPlace && (ready || demo || nearbyReference(route.start))) {
+    const name = locationName(route.start);
+    if (!/^-?\d+\.\d+, /.test(name)) startPlace = name.replace(/\s*周辺$/, '');
+  }
+  if (Math.abs(route.total * progress - lastPlace) > 90 || !place || progress === 0 || progress === 1) {
     place = locationName(point.coord);
     lastPlace = route.total * progress;
+    if (progress === 1 && !/^-?\d+\.\d+, /.test(place)) endPlace = place.replace(/\s*周辺$/, '');
   }
   const total = duration() / rate();
   byId('seek').value = Math.round(progress * 1000);
@@ -386,7 +487,7 @@ function tick(now) {
   showFrame();
   if (progress === 1) {
     if (record) {
-      record.endAt ||= now + 850;
+      record.endAt ||= now + FINISH_HOLD_MS;
       if (now >= record.endAt) finishRecording(record);
     } else {
       playing = false;
@@ -481,6 +582,7 @@ byId('demo').addEventListener('click', loadDemo);
 byId('street').addEventListener('click', () => setMapMode(false));
 byId('photo').addEventListener('click', () => setMapMode(true));
 buildings.addEventListener('change', toggleBuildings);
+byId('labels').addEventListener('change', () => paint());
 follow.addEventListener('change', () => {
   if (follow.checked) showFrame();
 });
@@ -517,4 +619,7 @@ controls();
 initMap();
 loadDemo();
 requestAnimationFrame(tick);
+
+
+
 

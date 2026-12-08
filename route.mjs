@@ -70,7 +70,15 @@ export function parseGPX(xml, fallback) {
     }
   });
   const title = names.find(Boolean) || child(child(gpx, 'metadata') || gpx, 'name')?.textContent.trim() || fallback;
-  return { paths, edges, total, title, start: paths[0][0], end: paths.at(-1).at(-1) };
+  const places = children(gpx, 'wpt').flatMap(point => {
+    const lonText = point.getAttribute('lon'), latText = point.getAttribute('lat');
+    const coord = [Number(lonText), Number(latText)];
+    const name = child(point, 'name')?.textContent.trim();
+    return name && lonText?.trim() && latText?.trim() &&
+      Math.abs(coord[0]) <= 180 && Math.abs(coord[1]) <= 85.05112878
+      ? [{ coord, name }] : [];
+  });
+  return { paths, edges, total, title, places, start: paths[0][0], end: paths.at(-1).at(-1) };
 }
 export function positionAt(route, distance) {
   const { edges, total } = route;
@@ -91,3 +99,4 @@ export function trailAt(route, point) {
   segments.push([...route.paths[point.segment].slice(0, point.i), point.coord]);
   return segments;
 }
+
