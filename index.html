@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Flyover Studio — GPX 3D ルートメーカー</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="./style.css">
+<script defer src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
+<script type="module" src="./studio.js"></script>
+</head>
+<body>
+<header class="top"><div class="brand"><span class="logo" aria-hidden="true">◈</span> Flyover<span class="accent">Studio</span></div><span class="local"><span></span> ブラウザ内処理</span></header>
+<main>
+<section class="intro"><div><p class="eyebrow">GPS ROUTE VISUALIZER</p><h1>走った軌跡を、空から。</h1><p>GPXから、ランニングの3Dフライオーバーを作成。</p></div></section>
+<div class="workspace">
+<aside class="panel settings" aria-label="スタジオ設定">
+<section><h2>ルート</h2>
+<label class="drop" id="drop"><span class="upload-icon" aria-hidden="true">⇧</span><strong>GPXファイルを選択</strong><small>またはここにドラッグ＆ドロップ</small><input id="file" type="file" accept=".gpx,application/gpx+xml,application/xml"></label>
+<div class="file-row"><span class="file-icon" aria-hidden="true">⌁</span><div><strong id="route-name">皇居ラン</strong><small id="file-name">kokyo.gpx</small></div><button id="demo" class="quiet" type="button">サンプル</button></div>
+</section>
+<section><h2>地図設定</h2><div class="segmented" aria-label="地図の種類"><button id="street" aria-pressed="true">通常地図</button><button id="photo" aria-pressed="false">航空写真</button></div>
+<label class="switch-line">3D建物<input id="buildings" type="checkbox" checked><span class="switch"></span></label>
+<label class="switch-line">カメラ追従<input id="follow" type="checkbox" checked><span class="switch"></span></label>
+</section>
+<section><h2>動画書き出し</h2><div class="meta"><span>9:16 ・ 720 × 1280</span><span id="format">30 FPS</span></div><button class="primary export" id="export">動画を書き出す</button><a id="download" hidden>動画を保存</a><small class="hint">録画中は、このタブを表示したままにしてください。</small></section>
+</aside>
+<section class="panel preview" aria-label="プレビュー">
+<div class="preview-top"><h2><span aria-hidden="true">▣</span> プレビュー</h2><span class="ratio">9:16</span></div>
+<div class="stage"><div class="frame" id="frame">
+<div id="map"></div><canvas id="overlay" aria-hidden="true"></canvas>
+</div></div>
+<div class="player"><button id="play" class="primary play" aria-label="再生" title="再生">▶</button><div class="timeline"><input id="seek" type="range" min="0" max="1000" value="0" aria-label="再生位置"><div class="time"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div><label class="speed"><span>速度</span><select id="speed" aria-label="再生速度"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><button id="reset" class="quiet reset" aria-label="先頭に戻る" title="先頭に戻る">↺</button></div>
+</section>
+<aside class="panel metrics"><h2>ルート情報</h2><p class="metric-label">走行距離</p><div class="distance"><strong id="distance">0.00</strong> km</div><div class="track"><div id="fill"></div></div><small id="total">全 0.00 km</small><div class="metric-place"><span aria-hidden="true">⌖</span><div><small>現在地</small><strong id="place">読み込み中</strong></div></div><div class="legend"><div><i></i>スタート</div><div><i></i>ゴール</div></div><p id="status" role="status" aria-live="polite">サンプルルートを読み込み中…</p></aside>
+</div>
+<footer><span>FLYOVER STUDIO</span><a href="https://openfreemap.org/">OpenFreeMap</a><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a><a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a></footer>
+</main>
+</body>
+</html>
+
