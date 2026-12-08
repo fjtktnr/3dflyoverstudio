@@ -14,6 +14,10 @@ const recorderTypes = ['video/mp4;codecs=avc1.42001E', 'video/webm;codecs=vp9',
   'video/webm;codecs=vp8', 'video/mp4', 'video/webm'];
 const supportedTypes = recorderTypes.filter(type => window.MediaRecorder?.isTypeSupported?.(type));
 const FINISH_HOLD_MS = 3000;
+const LOCAL_PLACE_CLASSES = ['borough', 'suburb', 'quarter', 'neighbourhood',
+  'city_block', 'hamlet', 'isolated_dwelling', 'locality'];
+const MAP_NAME = ['coalesce', ['get', 'name:ja'], ['get', 'name:nonlatin'], ['get', 'name'], ['get', 'name:latin']];
+const DETAIL_LAYERS = ['studio-local-places', 'studio-landmarks'];
 const COASTAL_PLACES = [
   ['鵠沼海岸', 139.462, 35.318], ['辻堂海岸', 139.447, 35.317],
   ['茅ヶ崎', 139.405, 35.316], ['平塚', 139.35, 35.315],
@@ -79,9 +83,11 @@ function addLayers() {
   vectorSource = Object.keys(style.sources).find(id => style.sources[id].type === 'vector');
   for (const layer of style.layers) {
     if (layer.type === 'fill-extrusion') map.setLayoutProperty(layer.id, 'visibility', 'none');
-    if (layer.type === 'symbol' && layer.layout?.['text-field'] && layer['source-layer'] === 'place') {
-      map.setLayoutProperty(layer.id, 'text-field',
-        ['coalesce', ['get', 'name:ja'], ['get', 'name:latin'], ['get', 'name']]);
+    if (layer.type === 'symbol' && layer['source-layer'] === 'place') {
+      map.setLayoutProperty(layer.id, 'text-field', MAP_NAME);
+      if (['place_other', 'place_suburb'].includes(layer.id)) {
+        map.setLayerZoomRange(layer.id, layer.minzoom ?? 0, 11.5);
+      }
     }
   }
   for (const [id, property, value] of [
@@ -121,8 +127,38 @@ function addLayers() {
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-width': width, 'line-color': color, 'line-opacity': opacity } });
   }
+  if (vectorSource) addDetailLabels(style);
   map.dragRotate.disable();
   map.touchZoomRotate.disableRotation();
+}
+
+function addDetailLabels(style) {
+  const font = style.layers.find(layer => layer.id === 'place_other')?.layout['text-font'] ?? ['Noto Sans Regular'];
+  const labelStyle = { 'text-field': MAP_NAME, 'text-font': font, 'text-anchor': 'center',
+    'text-max-width': 11, 'text-padding': 3 };
+  map.addLayer({
+    id: DETAIL_LAYERS[0], type: 'symbol', source: vectorSource, 'source-layer': 'place', minzoom: 11.5,
+    filter: ['all', ['!=', MAP_NAME, null], ['in', ['get', 'class'], ['literal', LOCAL_PLACE_CLASSES]]],
+    layout: { ...labelStyle,
+      'text-size': ['interpolate', ['linear'], ['zoom'], 11.5, 11, 15, 13, 18, 16],
+      'symbol-sort-key': ['match', ['get', 'class'], ['quarter', 'neighbourhood', 'city_block'], 0, 'suburb', 1, 2] },
+    paint: { 'text-color': '#fcf3df', 'text-halo-color': '#101a29', 'text-halo-width': 1.6 }
+  });
+  map.addLayer({
+    id: DETAIL_LAYERS[1], type: 'symbol', source: vectorSource, 'source-layer': 'poi', minzoom: 14.5,
+    filter: ['all', ['!=', MAP_NAME, null], ['any',
+      ['in', ['get', 'class'], ['literal', ['park', 'historic', 'attraction', 'monument', 'castle', 'harbor']]],
+      ['in', ['get', 'subclass'], ['literal', ['station', 'halt', 'castle', 'monument', 'beach']]]]],
+    layout: { ...labelStyle, 'text-size': 11, 'symbol-sort-key': ['coalesce', ['get', 'rank'], 99] },
+    paint: { 'text-color': '#bff5d7', 'text-halo-color': '#101a29', 'text-halo-width': 1.4 }
+  }, DETAIL_LAYERS[0]);
+  toggleDetailLabels();
+}
+
+function toggleDetailLabels() {
+  for (const id of DETAIL_LAYERS) {
+    if (map?.getLayer(id)) map.setLayoutProperty(id, 'visibility', byId('labels').checked ? 'visible' : 'none');
+  }
 }
 
 function toggleBuildings() {
@@ -204,24 +240,28 @@ function nearbyReference(coord) {
 
 function locationName(coord) {
   const reference = nearbyReference(coord);
-  if (reference) return reference.name + '周辺';
+  if (reference && route.places.includes(reference) && meters(coord, reference.coord) < 450) return reference.name + '周辺';
   const fallback = demo ? '東京都千代田区・皇居周辺' : coord[1].toFixed(4) + ', ' + ((((coord[0] + 180) % 360 + 360) % 360) - 180).toFixed(4);
-  if (!ready || !vectorSource) return fallback;
+  if (!ready || !vectorSource) return reference ? reference.name + '周辺' : fallback;
   const features = map.querySourceFeatures(vectorSource, { sourceLayer: 'place' });
-  let nearest = Infinity, result = fallback;
+  let nearest = Infinity, result = fallback, foundLocal = false;
   for (const feature of features) {
     if (feature.geometry.type !== 'Point') continue;
-    const label = feature.properties['name:ja'] || feature.properties.name;
+    const label = feature.properties['name:ja'] || feature.properties['name:nonlatin'] || feature.properties.name;
     if (!label) continue;
     const dist = meters(coord, feature.geometry.coordinates);
-    const local = ['suburb', 'neighbourhood', 'quarter', 'hamlet'].includes(feature.properties.class);
-    const score = dist + (local ? 0 : 600);
-    if (dist < (local ? 2200 : 16000) && score < nearest) {
+    const kind = feature.properties.class;
+    const local = LOCAL_PLACE_CLASSES.includes(kind);
+    const detailed = ['quarter', 'neighbourhood', 'city_block'].includes(kind);
+    const limit = detailed ? 1600 : local ? 2200 : 16000;
+    const score = dist + (detailed ? 0 : local ? 550 : 2400);
+    if (dist < limit && score < nearest) {
+      foundLocal = local;
       nearest = score;
       result = label + ' 周辺';
     }
   }
-  return result;
+  return !foundLocal && reference ? reference.name + '周辺' : result;
 }
 
 function camera(point) {
@@ -582,7 +622,10 @@ byId('demo').addEventListener('click', loadDemo);
 byId('street').addEventListener('click', () => setMapMode(false));
 byId('photo').addEventListener('click', () => setMapMode(true));
 buildings.addEventListener('change', toggleBuildings);
-byId('labels').addEventListener('change', () => paint());
+byId('labels').addEventListener('change', () => {
+  toggleDetailLabels();
+  paint();
+});
 follow.addEventListener('change', () => {
   if (follow.checked) showFrame();
 });
@@ -619,6 +662,7 @@ controls();
 initMap();
 loadDemo();
 requestAnimationFrame(tick);
+
 
 
 
